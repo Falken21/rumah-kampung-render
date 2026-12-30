@@ -1,0 +1,744 @@
+<!doctype html><meta charset="utf-8"><title>Rumah panggung kampung — frame uji dekat + gabungan horizon</title>
+<style>html,body{margin:0;padding:0;overflow:hidden;background:#bcd7e8}canvas{display:block}</style>
+<script type="importmap">{"imports":{
+"three":"./vendor/three.core.js",
+"three/webgpu":"./vendor/three.webgpu.js",
+"three/tsl":"./vendor/three.tsl.js",
+"weedsjs":"./weedsjs/src/field.js",
+"pohon-tropis":"./pohon-tropis.js"
+}}</script>
+<script type="module">
+import * as T from 'three/webgpu'
+import { positionLocal } from 'three/tsl'
+import { createGrass } from 'weedsjs'
+import { createKelapa, createPisang, createPeneduh, createSemakPagar, createHorizon, createPenutupTanah, createRumahKampung } from 'pohon-tropis'
+
+const q = new URLSearchParams(location.search)
+window.err = null
+try {
+  const renderer = new T.WebGPURenderer({ antialias: !q.has('fast'), forceWebGL: q.has('gl') })
+  await renderer.init()
+  renderer.setPixelRatio(1)
+  const RW = Number(q.get('w')) || 1080
+  renderer.setSize(RW, Math.round(RW * 1920 / 1080), false)
+  renderer.shadowMap.enabled = !q.has('noshadow')
+  renderer.shadowMap.type = T.PCFSoftShadowMap
+  // grade film: ACES, eksposur sedikit naik — grafik terkunci hangat-dingin
+  renderer.toneMapping = T.ACESFilmicToneMapping
+  renderer.toneMappingExposure = 1.12
+  document.body.append(renderer.domElement)
+
+  const scene = new T.Scene()
+  {
+    const sc = document.createElement('canvas'); sc.width = 4; sc.height = 512
+    const sg = sc.getContext('2d')
+    const gradSky = sg.createLinearGradient(0, 0, 0, 512)
+    gradSky.addColorStop(0, '#5ea9e2'); gradSky.addColorStop(0.45, '#93c8ee')
+    gradSky.addColorStop(0.78, '#cfe6f2'); gradSky.addColorStop(0.93, '#f2ecd8')
+    gradSky.addColorStop(1, '#f7efdc')
+    sg.fillStyle = gradSky; sg.fillRect(0, 0, 4, 512)
+    const skyTex = new T.CanvasTexture(sc); skyTex.colorSpace = T.SRGBColorSpace
+    scene.background = skyTex
+  }
+  scene.fog = new T.Fog(0xd6e4ec, 22, 150)
+  const camera = new T.PerspectiveCamera(52, 1080/1920, 0.05, 420)
+
+  // Dunia padang rumput yang sama persis dengan v3
+  const heightAt = (x, z) => 0.35*Math.sin(0.22*x + 0.4) * Math.cos(0.18*z) + Math.max(0, (-z - 8)) * 0.06
+  const pathX = z => 1.1*Math.sin(z*0.35)
+  const densityAt = (x, z) => {
+    const d = Math.abs(x - pathX(z))
+    return d < 0.55 ? 0 : Math.min(1, (d - 0.55) / 0.5)
+  }
+  const groundGeo = new T.PlaneGeometry(64, 76, 150, 150).rotateX(-Math.PI/2)
+  const gpos = groundGeo.attributes.position
+  // tanah natural: gradasi hijau lembut multi-skala + jalur tanah cokelat
+  // bertepi lunak — bukan belang garis kuning-hijau v2
+  const gcol = new Float32Array(gpos.count * 3)
+  const cGrassA = new T.Color(0x477f36), cGrassB = new T.Color(0x6a9c46)
+  const cDry = new T.Color(0x8f9c4e), cDirt = new T.Color(0x9c7f56), cDirtD = new T.Color(0x7d6240)
+  const cTmp = new T.Color()
+  for (let i = 0; i < gpos.count; i++) {
+    const gx = gpos.getX(i), gz = gpos.getZ(i)
+    gpos.setY(i, heightAt(gx, gz))
+    const patch = 0.5 + 0.5 * Math.sin(gx * 0.16 + 1.7) * Math.cos(gz * 0.13 - 0.6)
+    const patch2 = 0.5 + 0.5 * Math.sin(gx * 0.045 - gz * 0.06 + 3.1)
+    const fine = 0.5 + 0.5 * Math.sin(gx * 1.9 + Math.sin(gz * 2.3) * 2.0)
+    cTmp.copy(cGrassA).lerp(cGrassB, patch * 0.9 + fine * 0.2)
+    cTmp.multiplyScalar(0.90 + patch2 * 0.18)
+    cTmp.lerp(cDry, Math.max(0, patch2 - 0.62) * 0.55)
+    const dPath = Math.abs(gx - pathX(gz))
+    const dirt = Math.max(0, 1 - Math.max(0, dPath - 0.42) / 0.55)
+    const dirtCol = cDirt.clone().lerp(cDirtD, fine * 0.6)
+    cTmp.lerp(dirtCol, Math.pow(dirt, 1.4) * 0.92)
+    gcol[i * 3] = cTmp.r; gcol[i * 3 + 1] = cTmp.g; gcol[i * 3 + 2] = cTmp.b
+  }
+  groundGeo.setAttribute('color', new T.BufferAttribute(gcol, 3))
+  groundGeo.computeVertexNormals()
+  const ground = new T.Mesh(groundGeo,
+    new T.MeshStandardNodeMaterial({ roughness: 1, vertexColors: true }))
+  ground.receiveShadow = true
+  scene.add(ground)
+  const opts = { extent: 21, seed: 144, heightAt, densityAt, quality: q.has('fast') ? 0.45 : 1 }
+  const grass = createGrass({ ...opts, style: 'meadow' })
+  const flowers = createPenutupTanah({ seed: 744, extent: 21, heightAt, densityAt, count: q.has('fast') ? 350 : 750 })
+  scene.add(grass.group, flowers.group)
+  if (q.has('nograss')) { grass.group.visible = false; flowers.group.visible = false }
+  // ---- Katalog pohon tropis di tepi jalur tanah (tidak menutupi jalur) ----
+  const pohonList = []
+  const tanam = (pohon, x, z, rotY=0) => {
+    pohon.group.position.set(x, heightAt(x, z) - 0.03, z)
+    pohon.group.rotation.y = rotY
+    scene.add(pohon.group); pohonList.push(pohon); return pohon
+  }
+  const kelapa  = tanam(createKelapa({ seed: 7, height: 7.4 }), pathX(-0.6) - 2.45, -0.6)
+  const pisang  = tanam(createPisang({ seed: 11, height: 3.1 }), pathX(1.1) + 2.15, 1.1, 0.7)
+  const peneduh = tanam(createPeneduh({ seed: 5, height: 5.8, canopyR: 3.0 }), pathX(2.9) - 3.3, 2.9)
+  const semak   = tanam(createSemakPagar({ seed: 9, length: 4.4 }), pathX(-0.4) + 1.75, -0.4, Math.PI/2 - 0.12)
+  const POHON = { kelapa, pisang, peneduh, semak }
+  // pengisi tanah tengah: semak kecil + pagar bambu tepi jalur (tidak kosong)
+  for (const [sx, sz, ss] of [[-3.4,6.5,0.8],[3.8,8.0,0.9],[-4.6,11.0,1.0],
+      [5.2,13.5,0.85],[-6.0,16.0,1.1],[6.8,18.5,1.0],[-3.0,14.5,0.7],[3.2,17.0,0.75]]) {
+    const bush = createSemakPagar({ seed: 40 + Math.round(sz * 3), length: 2.2 * ss, height: 0.75 * ss })
+    bush.group.position.set(pathX(sz) + sx, heightAt(pathX(sz) + sx, sz) - 0.03, sz)
+    bush.group.rotation.y = sx * 0.35
+    scene.add(bush.group); pohonList.push(bush)
+  }
+  {
+    const bambooMat = new T.MeshStandardMaterial({ color: 0xb8a06a, roughness: 0.9 })
+    const railMat = new T.MeshStandardMaterial({ color: 0x9a8552, roughness: 0.9 })
+    for (let i = 0; i < 9; i++) {
+      const fz = 5.5 + i * 1.55, fx = pathX(fz) + 2.05
+      const post = new T.Mesh(new T.CylinderGeometry(0.045, 0.05, 1.05, 7), bambooMat)
+      post.position.set(fx, heightAt(fx, fz) + 0.48, fz)
+      post.rotation.z = (i % 3 - 1) * 0.03
+      post.castShadow = true
+      scene.add(post)
+      if (i < 8) for (const ry of [0.82, 0.48]) {
+        const nz = fz + 1.55, nx = pathX(nz) + 2.05
+        const len = Math.hypot(nx - fx, nz - fz)
+        const rail = new T.Mesh(new T.CylinderGeometry(0.032, 0.032, len, 6), railMat)
+        rail.position.set((fx + nx) / 2, heightAt(fx, fz) + ry, (fz + nz) / 2)
+        rail.rotation.x = Math.PI / 2
+        rail.rotation.y = Math.atan2(nx - fx, nz - fz)
+        rail.castShadow = true
+        scene.add(rail)
+      }
+    }
+  }
+  const horizon = createHorizon({ seed: 31, heightAt })
+  scene.add(horizon.group)
+  pohonList.push(horizon)
+  // rumah dekat frame uji detail, tepi kiri jalur, menghadap kamera/jalur
+  const rumahDekat = createRumahKampung({ seed: 41, detail: 'dekat' })
+  rumahDekat.group.position.set(-5.15, heightAt(-5.15, 5.4) - 0.03, 5.4)
+  rumahDekat.group.rotation.y = 0.30
+  scene.add(rumahDekat.group); pohonList.push(rumahDekat)
+  const rumahVariasi = []
+  for (const [seed, x, z, ry] of [[77, 6.3, 11.5, -0.42], [123, -7.6, 13.5, 0.55]]) {
+    const r = createRumahKampung({ seed, detail: 'dekat', scale: 0.92 })
+    r.group.position.set(x, heightAt(x, z) - 0.03, z); r.group.rotation.y = ry
+    scene.add(r.group); pohonList.push(r); rumahVariasi.push(r)
+  }
+  // tanah jauh: petak ladang/padang lembut bergradasi ke kabut, mengikuti
+  // ketinggian dunia — rapi, tidak belang garis
+  const farGeo = new T.PlaneGeometry(360, 250, 110, 76).rotateX(-Math.PI/2)
+  const fpos = farGeo.attributes.position
+  const fcol = new Float32Array(fpos.count * 3)
+  const fA = new T.Color(0x4f843e), fB = new T.Color(0x6f9e4c)
+  const fC = new T.Color(0x86a85c), fHaze = new T.Color(0x9db8a2)
+  for (let i = 0; i < fpos.count; i++) {
+    const fx = fpos.getX(i), fz = fpos.getZ(i) + 72
+    fpos.setY(i, heightAt(fx, Math.min(fz, 40)) - 0.10 + Math.max(0, fz - 44) * 0.012)
+    const cell = Math.sin(Math.floor(fx / 17) * 12.9 + Math.floor(fz / 13) * 7.7) * 0.5 + 0.5
+    const soft = 0.5 + 0.5 * Math.sin(fx * 0.05 + 2.0) * Math.cos(fz * 0.045)
+    cTmp.copy(fA).lerp(fB, soft).lerp(fC, cell * 0.45)
+    const fFine = 0.5 + 0.5 * Math.sin(fx * 0.55 + Math.sin(fz * 0.7) * 2.2)
+    cTmp.multiplyScalar(0.92 + fFine * 0.14)
+    const dFarPath = Math.abs(fx - pathX(fz))
+    if (fz < 46) cTmp.lerp(cDirt, Math.max(0, 1 - Math.max(0, dFarPath - 0.5) / 0.8) * 0.55)
+    cTmp.lerp(fHaze, Math.min(1, Math.max(0, (fz - 42) / 85)) * 0.75)
+    fcol[i * 3] = cTmp.r; fcol[i * 3 + 1] = cTmp.g; fcol[i * 3 + 2] = cTmp.b
+  }
+  farGeo.setAttribute('color', new T.BufferAttribute(fcol, 3))
+  farGeo.computeVertexNormals()
+  const farGround = new T.Mesh(farGeo,
+    new T.MeshStandardMaterial({ roughness: 1, vertexColors: true }))
+  farGround.position.set(0, 0, 72)
+  farGround.receiveShadow = true
+  scene.add(farGround)
+
+  // cahaya sinematik hangat-dingin: matahari hangat rendah (bayangan panjang
+  // lembut), langit pengisi dingin, pantulan tanah hangat — bayangan diangkat,
+  // tidak menelan detail (paten grafik terkunci)
+  scene.add(new T.HemisphereLight(0xcfe2f6, 0xa8a06a, 1.05))
+  const fill = new T.DirectionalLight(0xbcd4ee, 0.55)
+  fill.position.set(-9, 6, -7)
+  scene.add(fill)
+  const sun = new T.DirectionalLight(0xffe3b0, 3.6)
+  sun.castShadow = true
+  Object.assign(sun.shadow.camera, { left:-11, right:11, bottom:-11, top:11, near:1, far:45 })
+  sun.shadow.camera.updateProjectionMatrix()
+  sun.shadow.mapSize.setScalar(q.has('fast') ? 1024 : 2048)
+  sun.shadow.normalBias = 0.02
+  scene.add(sun, sun.target)
+
+  // =====================================================================
+  // KARAKTER v4: SATU BADAN UTUH
+  // Satu mesh kontinu, satu material, satu atlas tekstur. Tidak ada outline
+  // per potongan (sumber garis potong v1-v3), tidak ada objek tempelan:
+  // wajah dilukis di tekstur kepala, panel/kancing/saku dilukis di tekstur
+  // jaket, manset dilukis di tekstur lengan/kaki, sol dilukis di tekstur
+  // sepatu. Pakaian adalah shell dengan siluet sendiri (hem melebar, bahu
+  // miring, kerah) di atas volume badan. Deformasi skinning CPU dengan
+  // bobot halus antar-segmen: sendi menekuk di dalam permukaan yang sama.
+  // =====================================================================
+
+  // ---------- Atlas tekstur 1024 ----------
+  // Atas (v .5-1): wajah kepala. Bawah kiri: jaket. Bawah kanan: sel solid.
+  const atlas = document.createElement('canvas'); atlas.width = atlas.height = 1024
+  const g = atlas.getContext('2d')
+  const CELL = { // [x,y,w,h] piksel canvas; uv v terbalik (flipY)
+    hair:[512,512,128,128], scarf:[640,512,128,128], sleeve:[768,512,128,128],
+    jeans:[896,512,128,128], shoe:[512,640,128,128], skin:[640,640,128,128],
+    jacket:[768,640,128,128], cream:[896,640,128,128], hand:[512,768,128,128],
+    pelvis:[640,768,128,128],
+  }
+  const solid = (cell, col) => { const [x,y,w,h]=CELL[cell]; g.fillStyle=col; g.fillRect(x,y,w,h) }
+  // Wajah: latar kulit, fitur integral rata di permukaan kepala
+  g.fillStyle = '#fefdfc'; g.fillRect(0,0,1024,512)
+  for (const s of [-1,1]) {
+    const ex = 512 + s*64
+    g.strokeStyle = '#342922'; g.lineWidth = 9; g.lineCap = 'round'
+    g.beginPath(); g.arc(ex, 222, 30, Math.PI*1.15, Math.PI*1.85); g.stroke() // alis
+    g.fillStyle = '#2a201c'
+    g.beginPath(); g.ellipse(ex, 262, 15, 21, 0, 0, Math.PI*2); g.fill()      // mata
+    g.fillStyle = '#ffffff'
+    g.beginPath(); g.ellipse(ex-5, 254, 5, 7, 0, 0, Math.PI*2); g.fill()      // kilau
+    const bl = g.createRadialGradient(512+s*118, 312, 2, 512+s*118, 312, 34)
+    bl.addColorStop(0,'rgba(242,160,142,0.85)'); bl.addColorStop(1,'rgba(242,160,142,0)')
+    g.fillStyle = bl
+    g.beginPath(); g.ellipse(512+s*118, 312, 36, 22, 0, 0, Math.PI*2); g.fill() // pipi
+  }
+  g.strokeStyle = '#2a201c'; g.lineWidth = 8
+  g.beginPath(); g.arc(512, 300, 26, Math.PI*0.18, Math.PI*0.82); g.stroke()   // mulut senyum
+  // Jaket: toska, panel dalam krem, garis bukaan, kancing, saku — semua lukisan
+  g.fillStyle = '#0e8a7d'; g.fillRect(0,512,512,512)
+  g.fillStyle = '#0b7668'; g.fillRect(0,512,512,26)                            // kerah bayang
+  g.fillStyle = '#f6ead2'
+  g.beginPath()                                                                 // panel krem meruncing
+  g.moveTo(512/2-27, 540); g.quadraticCurveTo(512/2-32, 760, 512/2-13, 885)
+  g.quadraticCurveTo(512/2, 905, 512/2+13, 885)
+  g.quadraticCurveTo(512/2+32, 760, 512/2+27, 540); g.closePath(); g.fill()
+  g.strokeStyle = 'rgba(6,70,62,0.55)'; g.lineWidth = 5
+  g.beginPath(); g.moveTo(512/2+36, 545); g.quadraticCurveTo(512/2+42, 770, 512/2+24, 930); g.stroke()
+  g.fillStyle = '#123b36'
+  for (const y of [640, 735, 825]) { g.beginPath(); g.arc(512/2+47, y, 8, 0, Math.PI*2); g.fill() }
+  g.strokeStyle = 'rgba(6,70,62,0.6)'; g.lineWidth = 5
+  for (const s of [-1,1]) g.strokeRect(512/2 + s*118 - 42, 845, 84, 62)         // saku
+  g.fillStyle = 'rgba(6,70,62,0.35)'; g.fillRect(0, 972, 512, 52)               // hem bayang
+  // Sel solid + detail lukisan
+  solid('hair','#241c18')
+  { const [x,y,w,h]=CELL.hair; g.strokeStyle='rgba(255,240,220,0.10)'; g.lineWidth=7
+    for (let i=0;i<4;i++){ g.beginPath(); g.moveTo(x+18+i*30,y+8); g.quadraticCurveTo(x+30+i*30,y+64,x+16+i*30,y+120); g.stroke() } }
+  solid('scarf','#e8491d')
+  { const [x,y,w,h]=CELL.scarf; g.fillStyle='rgba(255,200,120,0.5)'; g.fillRect(x,y+88,w,10); g.fillRect(x,y+106,w,6) }
+  solid('sleeve','#0e8a7d')  // manset krem dilukis di ujung pergelangan (bawah sel)
+  { const [x,y,w,h]=CELL.sleeve; g.fillStyle='#f6ead2'; g.fillRect(x,y+96,w,32)
+    g.fillStyle='rgba(6,70,62,0.5)'; g.fillRect(x,y+92,w,5) }
+  solid('jeans','#1450c8')   // lipatan celana terang di ujung engkel + jahitan
+  { const [x,y,w,h]=CELL.jeans; g.fillStyle='#7fb2e8'; g.fillRect(x,y+100,w,28)
+    g.strokeStyle='rgba(242,176,30,0.45)'; g.lineWidth=2; g.setLineDash([5,7])
+    for (const fx of [0.30,0.70]){ g.beginPath(); g.moveTo(x+w*fx,y+4); g.lineTo(x+w*fx,y+98); g.stroke() }
+    g.setLineDash([]) }
+  solid('pelvis','#1450c8')
+  { const [x,y,w,h]=CELL.pelvis; g.strokeStyle='rgba(242,176,30,0.45)'; g.lineWidth=2; g.setLineDash([5,7])
+    g.beginPath(); g.moveTo(x+w/2,y+6); g.lineTo(x+w/2,y+h-6); g.stroke(); g.setLineDash([]) }
+  solid('shoe','#d92b18')    // sol putih dilukis di dasar + ujung terang di depan (u .5)
+  { const [x,y,w,h]=CELL.shoe; g.fillStyle='#ffffff'; g.fillRect(x,y+84,w,44)
+    g.fillStyle='rgba(255,255,255,0.16)'; g.beginPath(); g.ellipse(x+w/2,y+44,18,24,0,0,Math.PI*2); g.fill() }
+  solid('skin','#fefdfc'); solid('jacket','#0e8a7d'); solid('cream','#f6ead2')
+  solid('hand','#fefdfc')    // garis jari dilukis di ujung bawah-depan tangan
+  { const [x,y,w,h]=CELL.hand; g.strokeStyle='rgba(180,150,135,0.65)'; g.lineWidth=4; g.lineCap='round'
+    for (const fx of [0.40,0.50,0.60]){ g.beginPath(); g.moveTo(x+w*fx,y+92); g.lineTo(x+w*fx,y+122); g.stroke() } }
+  const atlasTex = new T.CanvasTexture(atlas)
+  atlasTex.colorSpace = T.SRGBColorSpace
+  atlasTex.anisotropy = 4
+  const grad = (() => {
+    const c = document.createElement('canvas'); c.width = 4; c.height = 1
+    const gg = c.getContext('2d')
+    ;['#9a9a9a','#d2d2d2','#ffffff','#ffffff'].forEach((col,i)=>{ gg.fillStyle=col; gg.fillRect(i,0,1,1) })
+    const tex = new T.CanvasTexture(c); tex.minFilter = tex.magFilter = T.NearestFilter
+    return tex
+  })()
+
+  // ---------- Pembangun geometri menyatu ----------
+  const BONE = { pelvis:0, spine:1, chest:2, head:3, scarf:4,
+    uarmL:5, farmL:6, handL:7, uarmR:8, farmR:9, handR:10,
+    thighL:11, shinL:12, footL:13, thighR:14, shinR:15, footR:16 }
+  const P = [], UV = [], W = [], IDX = []
+  const sstep = (a,b,x) => { const u = Math.min(1,Math.max(0,(x-a)/(b-a))); return u*u*(3-2*u) }
+  const blend = (b1,b2,f) => [[b1,1-f],[b2,f]]
+  function uvCell(cell, u, v) {
+    if (cell === 'face') return [u, 0.5 + v*0.5]
+    if (cell === 'jacketFront') return [u*0.5, v*0.5]
+    const [x,y,w,h] = CELL[cell]
+    return [(x + u*w)/1024, 1 - (y + (1-v)*h)/1024]
+  }
+  function addGrid(rows, cols, fn, flip=false) { // fn(i,j) -> {p:[x,y,z], uv:[u,v], w:[[bone,wt],..]}
+    const base = P.length/3
+    for (let i=0;i<=rows;i++) for (let j=0;j<=cols;j++) {
+      const v = fn(i/rows, j/cols)
+      P.push(...v.p); UV.push(...v.uv)
+      const w = v.w.filter(([,wt])=>wt>0.001)
+      const sum = w.reduce((a,[,wt])=>a+wt,0) || 1
+      W.push(w.map(([b,wt])=>[b,wt/sum]))
+    }
+    for (let i=0;i<rows;i++) for (let j=0;j<cols;j++) {
+      const a=base+i*(cols+1)+j, b=a+cols+1
+      if (flip) IDX.push(a,a+1,b, b,a+1,b+1); else IDX.push(a,b,a+1, b,b+1,a+1)
+    }
+  }
+  // Ellipsoid; theta 0 = depan (+z), seam di belakang. v=1 di kutub atas.
+  function ellipsoid(c, r, cell, wfn, opt={}) {
+    const rows = opt.rows||28, cols = opt.cols||44
+    addGrid(rows, cols, (fv, fu) => {
+      const phi = fv*Math.PI
+      const theta = (fu-0.5)*Math.PI*2 + Math.PI // fu .5 -> theta pi? digeser di bawah
+      const th = (fu)*Math.PI*2 - Math.PI        // fu=0.5 -> th=0 depan
+      let x = c[0] + r[0]*Math.sin(phi)*Math.sin(th)
+      let y = c[1] + r[1]*Math.cos(phi)
+      let z = c[2] + r[2]*Math.sin(phi)*Math.cos(th)
+      if (opt.deform) [x,y,z] = opt.deform(x,y,z,th,phi)
+      return { p:[x,y,z], uv: uvCell(cell, fu, 1-fv), w: wfn(x,y,z,th,phi) }
+    })
+  }
+  // Lathe tegak: profil [[r,y],...] bawah->atas, skala x/z, uv u melingkar depan .5
+  function lathe(prof, cx, cz, sx, sz, cell, wfn, opt={}) {
+    const cols = opt.cols||56, rows = opt.rows||36
+    const profAt = v => {
+      const x = v*(prof.length-1), i = Math.min(prof.length-2, Math.floor(x)), f = x-i
+      const e = f*f*(3-2*f)
+      return [prof[i][0]*(1-e)+prof[i+1][0]*e, prof[i][1]*(1-e)+prof[i+1][1]*e]
+    }
+    addGrid(rows, cols, (fv, fu) => {
+      const [r,y] = profAt(fv)
+      const th = fu*Math.PI*2 - Math.PI
+      let x = cx + r*sx*Math.sin(th), z = cz + r*sz*Math.cos(th)
+      if (opt.deform) [x,,z] = opt.deform(x,y,z,th,fv)
+      return { p:[x,y,z], uv: uvCell(cell, fu, fv), w: wfn(x,y,z,th,fv) }
+    }, true)
+  }
+  // Tabung sepanjang titik rest, radius per titik, uv v: 1 pangkal -> 0 ujung
+  function tube(pts, radii, cell, wfn, opt={}) {
+    const curve = new T.CatmullRomCurve3(pts.map(p=>new T.Vector3(...p)), false, 'catmullrom', 0.15)
+    const rows = opt.rows||30, cols = opt.cols||24
+    const radiusAt = t => {
+      const x = t*(radii.length-1), i = Math.min(radii.length-2, Math.floor(x)), f = x-i
+      return radii[i]*(1-f)+radii[i+1]*f
+    }
+    let prevN = null
+    const frames = []
+    for (let i=0;i<=rows;i++) {
+      const t = i/rows, c = curve.getPoint(t), tan = curve.getTangent(t).normalize()
+      let n = new T.Vector3().crossVectors(tan, new T.Vector3(0,0,1))
+      if (n.lengthSq()<1e-5) n.set(1,0,0); n.normalize()
+      if (prevN && n.dot(prevN)<0) n.negate()
+      prevN = n.clone()
+      frames.push({ c, tan, n, b: new T.Vector3().crossVectors(tan,n).normalize(), t })
+    }
+    addGrid(rows, cols, (fv, fu) => {
+      const fr = frames[Math.round(fv*rows)]
+      const a = fu*Math.PI*2
+      // fu .5 = depan, seam fu 0/1 di belakang
+      const dir = fr.n.clone().multiplyScalar(Math.sin(a)).addScaledVector(fr.b, Math.cos(a))
+      let r = radiusAt(fr.t)
+      if (opt.capStart && fv===0) r *= 0.25
+      if (opt.capEnd && fv===1) r *= 0.25
+      const p = fr.c.clone().addScaledVector(dir, r)
+      if (opt.flattenZ) p.z = fr.c.z + (p.z-fr.c.z)*opt.flattenZ
+      return { p:[p.x,p.y,p.z], uv: uvCell(cell, fu, 1-fr.t), w: wfn(fr.t, p.x,p.y,p.z) }
+    })
+  }
+
+  // ---------- Pose rest & proporsi (identitas dipertahankan) ----------
+  const HEAD_C = [0,1.40,0], HEAD_R = [0.284,0.294,0.276]
+  const SH = s => [s*0.205, 1.06, 0], EL = s => [s*0.295, 0.85, 0.012], WR = s => [s*0.345, 0.655, 0.022]
+  const HIP = s => [s*0.100, 0.615, 0], KNEE = s => [s*0.112, 0.365, 0.004], ANK = s => [s*0.118, 0.115, -0.005]
+  const torsoW = (x,y) => y<0.78 ? blend(BONE.pelvis,BONE.spine,sstep(0.62,0.82,y))
+                          : blend(BONE.spine,BONE.chest,sstep(0.86,1.04,y))
+
+  // Kepala + wajah integral
+  ellipsoid(HEAD_C, HEAD_R, 'face', () => [[BONE.head,1]], { rows:40, cols:64 })
+  // Rambut: satu shell kubah, garis rambut diagonal sisir samping, tepi melipat ke dalam
+  {
+    const rows=30, cols=64
+    addGrid(rows, cols, (fv, fu) => {
+      const th = fu*Math.PI*2 - Math.PI
+      const front = Math.cos(th)              // 1 depan, -1 belakang
+      const sweep = 0.22*Math.sin(th)         // diagonal: satu sisi lebih rendah
+      const phiMax = 1.84 - 0.56*Math.max(0,front) + sweep*Math.max(0,front) + 0.18*Math.max(0,-front) + 0.05*Math.sin(3*th+1)*Math.max(0,front)
+      let phi, shrink = 1
+      if (fv < 0.92) phi = (fv/0.92)*phiMax
+      else { phi = phiMax - (fv-0.92)/0.08*0.22; shrink = 1 - (fv-0.92)/0.08*0.10 } // lipatan tepi
+      const r = [0.300*shrink, 0.306*shrink, 0.292*shrink]
+      const x = r[0]*Math.sin(phi)*Math.sin(th)
+      const y = 1.425 + r[1]*Math.cos(phi)
+      const z = -0.018 + r[2]*Math.sin(phi)*Math.cos(th)
+      return { p:[x,y,z], uv: uvCell('hair', fu, 1-fv), w:[[BONE.head,1]] }
+    })
+  }
+  // Leher menyatu: lathe kulit dari dada ke dalam kepala (tertutup syal)
+  lathe([[0.150,1.02],[0.128,1.12],[0.132,1.22],[0.170,1.32]], 0, 0, 1, 0.92, 'skin',
+    (x,y) => blend(BONE.chest, BONE.head, sstep(1.10,1.30,y)))
+  // Jaket shell A-line siluet sendiri: hem melebar, pinggang rapi, bahu miring, kerah
+  lathe([[0.030,0.545],[0.228,0.555],[0.240,0.600],[0.228,0.700],[0.210,0.840],
+         [0.205,0.960],[0.198,1.045],[0.160,1.110],[0.105,1.150],[0.040,1.165]],
+    0, 0, 1.14, 0.84, 'jacketFront', (x,y) => torsoW(x,y), { rows:44, cols:72 })
+  // Pelvis jeans di bawah hem jaket, menyatu ke paha
+  lathe([[0.040,0.470],[0.185,0.485],[0.205,0.550],[0.200,0.630],[0.170,0.690]],
+    0, 0, 1.10, 0.86, 'pelvis',
+    (x,y) => y<0.56 ? blend(BONE.pelvis, x<0?BONE.thighL:BONE.thighR, sstep(0.58,0.48,y)*0.55)
+                    : [[BONE.pelvis,1]], { rows:24, cols:56 })
+  // Syal: cincin torus + ekor tabung pipih (aksesori, tanpa garis potong)
+  {
+    const rows=20, cols=48
+    addGrid(rows, cols, (fv, fu) => {
+      const a = fu*Math.PI*2, b = fv*Math.PI*2
+      const R = 0.176, r = 0.064
+      let x = (R + r*Math.cos(b))*Math.sin(a)
+      let z = (R + r*Math.cos(b))*Math.cos(a)*0.92
+      let y = 1.158 + r*Math.sin(b) - 0.034*Math.cos(a)
+      return { p:[x,y,z], uv: uvCell('scarf', fu, fv), w: blend(BONE.chest,BONE.head,0.18) }
+    })
+    tube([[0.045,1.13,0.165],[0.058,1.02,0.185],[0.066,0.93,0.190],[0.062,0.865,0.182]],
+      [0.044,0.046,0.042,0.033], 'scarf',
+      t => blend(BONE.chest, BONE.scarf, sstep(0.05,0.55,t)), { flattenZ:0.45, capEnd:true })
+    ellipsoid([0.045,1.115,0.205],[0.021,0.021,0.016],'cream',()=>[[BONE.chest,1]],{rows:14,cols:20})
+  }
+  // Lengan + tangan menyatu; kaki + sepatu menyatu
+  for (const s of [-1,1]) {
+    const uarm = s<0?BONE.uarmL:BONE.uarmR, farm = s<0?BONE.farmL:BONE.farmR, hand = s<0?BONE.handL:BONE.handR
+    const thigh = s<0?BONE.thighL:BONE.thighR, shin = s<0?BONE.shinL:BONE.shinR, foot = s<0?BONE.footL:BONE.footR
+    // bahu: volume jaket menyatu dada-lengan
+    ellipsoid([s*0.182,1.052,0],[0.086,0.082,0.082],'jacket',
+      () => blend(BONE.chest,uarm,0.45), { rows:22, cols:32 })
+    tube([[s*0.150,1.075,0], SH(s), EL(s), WR(s), [s*0.358,0.615,0.026]],
+      [0.082,0.078,0.062,0.050,0.046], 'sleeve',
+      t => t<0.14 ? blend(BONE.chest,uarm,sstep(0.02,0.16,t))
+           : blend(uarm,farm,sstep(0.44,0.60,t)))
+    // tangan: telapak menyatu + ibu jari, jari dilukis
+    ellipsoid([s*0.366,0.562,0.028],[0.050,0.072,0.043],'hand',
+      (x,y) => blend(farm,hand,sstep(0.63,0.56,y)), { rows:24, cols:36 })
+    ellipsoid([s*0.330,0.575,0.062],[0.021,0.038,0.024],'skin',
+      () => blend(farm,hand,0.6), { rows:16, cols:24 })
+    // kaki jeans menyatu pinggul->engkel, lipatan dilukis
+    tube([[s*0.092,0.680,0], HIP(s), KNEE(s), ANK(s), [s*0.120,0.075,-0.002]],
+      [0.092,0.090,0.070,0.056,0.052], 'jeans',
+      t => t<0.12 ? blend(BONE.pelvis,thigh,sstep(0.0,0.14,t))
+           : blend(thigh,shin,sstep(0.44,0.60,t)))
+    // sepatu satu volume: ujung menirus, sol dilukis, kerah engkel menyatu betis
+    ellipsoid([s*0.120,0.062,0.030],[0.084,0.064,0.142],'shoe',
+      (x,y) => blend(shin,foot,sstep(0.13,0.07,y)),
+      { rows:28, cols:44, deform:(x,y,z) => {
+          const toe = sstep(0.06,0.17,z)
+          return [s*0.120+(x-s*0.120)*(1-0.22*toe), y - 0.012*toe, z]
+        } })
+  }
+
+  const geo = new T.BufferGeometry()
+  const rest = new Float32Array(P)
+  geo.setAttribute('position', new T.BufferAttribute(new Float32Array(P),3))
+  geo.setAttribute('uv', new T.BufferAttribute(new Float32Array(UV),2))
+  geo.setIndex(IDX)
+  geo.computeVertexNormals()
+  const hero = new T.Group(); scene.add(hero)
+  const charMesh = new T.Mesh(geo, new T.MeshToonMaterial({ map: atlasTex, gradientMap: grad }))
+  charMesh.castShadow = true
+  charMesh.frustumCulled = false
+  hero.add(charMesh)
+  window.charVerts = P.length/3
+
+  // ---------- Segmen deformasi ----------
+  const V3 = (a) => new T.Vector3(...a)
+  function basisFromY(yDir, ref) {
+    const y = yDir.clone().normalize()
+    let x = new T.Vector3().crossVectors(y, ref)
+    if (x.lengthSq()<1e-6) x.set(1,0,0); x.normalize()
+    const z = new T.Vector3().crossVectors(x,y).normalize()
+    return new T.Matrix4().makeBasis(x,y,z)
+  }
+  const FRONT = new T.Vector3(0,0,1), UP = new T.Vector3(0,1,0)
+  const SEG = []
+  function seg(id, origin, restDir, ref=FRONT) {
+    SEG[id] = { origin: V3(origin), restBasis: basisFromY(V3(restDir), ref) }
+  }
+  seg(BONE.pelvis,[0,0.615,0],[0,1,0]); seg(BONE.spine,[0,0.82,0],[0,1,0])
+  seg(BONE.chest,[0,1.00,0],[0,1,0]);  seg(BONE.head,[0,1.24,0],[0,1,0])
+  seg(BONE.scarf,[0.045,1.12,0.17],[0,-1,0.15])
+  for (const s of [-1,1]) {
+    const u=s<0?BONE.uarmL:BONE.uarmR, f=s<0?BONE.farmL:BONE.farmR, h=s<0?BONE.handL:BONE.handR
+    const th=s<0?BONE.thighL:BONE.thighR, sh=s<0?BONE.shinL:BONE.shinR, ft=s<0?BONE.footL:BONE.footR
+    seg(u, SH(s), V3(EL(s)).sub(V3(SH(s))).toArray())
+    seg(f, EL(s), V3(WR(s)).sub(V3(EL(s))).toArray())
+    seg(h, WR(s), [s*0.10,-1,0.06])
+    seg(th, HIP(s), V3(KNEE(s)).sub(V3(HIP(s))).toArray())
+    seg(sh, KNEE(s), V3(ANK(s)).sub(V3(KNEE(s))).toArray())
+    seg(ft, ANK(s), [0,-0.42,1], UP)
+  }
+  const _m = new T.Matrix4(), _m2 = new T.Matrix4()
+  function segMatrix(id, curOrigin, curBasis) {
+    const s = SEG[id]
+    _m.copy(curBasis).setPosition(curOrigin)
+    _m2.copy(s.restBasis).transpose()
+    _m.multiply(_m2)
+    _m.multiply(new T.Matrix4().makeTranslation(-s.origin.x,-s.origin.y,-s.origin.z))
+    return _m.clone()
+  }
+  function skin(mats) {
+    const pos = geo.attributes.position
+    const v = new T.Vector3(), a = new T.Vector3()
+    for (let i=0;i<pos.count;i++) {
+      v.fromArray(rest, i*3)
+      let x=0,y=0,z=0
+      for (const [b,wt] of W[i]) {
+        a.copy(v).applyMatrix4(mats[b])
+        x+=a.x*wt; y+=a.y*wt; z+=a.z*wt
+      }
+      pos.setXYZ(i,x,y,z)
+    }
+    pos.needsUpdate = true
+    geo.computeVertexNormals()
+  }
+
+  // ---------- Jalan: pose kunci v3 dipakai lagi persis ----------
+  const V = 0.46, STEP = 0.225, DT_STEP = STEP/V, REACH = 0.095, Z0 = -3.4
+  const smoother = u => { u = Math.min(1, Math.max(0,u)); return u*u*u*(u*(u*6-15)+10) }
+  function footAt(side, t) {
+    const rootD = V*t, k0 = side<0?0:1
+    let kLand = k0
+    while ((kLand+2)*STEP - REACH <= rootD + 0.001) kLand += 2
+    const dPrev = kLand*STEP, dNext = (kLand+2)*STEP
+    const tLandNext = (dNext-REACH)/V, tSwing0 = tLandNext - DT_STEP
+    if (t >= tSwing0 && t < tLandNext) {
+      const u = (t-tSwing0)/DT_STEP
+      const pitch = u<0.22 ? 0.20*(1-u/0.22)-0.05*(u/0.22)
+                  : (u<0.72 ? -0.05-0.05*Math.sin((u-0.22)/0.50*Math.PI)
+                            : -0.05-0.07*((u-0.72)/0.28))
+      const fwd = smoother(Math.pow(u,0.92)) - 0.035*Math.sin(Math.PI*Math.min(1,u*1.6))*(1-u)
+      const liftU = Math.sin(Math.PI*Math.pow(u,1.12))
+      return { d: dPrev+(dNext-dPrev)*Math.min(1,Math.max(0,fwd)),
+               lift: 0.062*Math.pow(Math.max(0,liftU),1.15), pitch, swing:true, u }
+    }
+    const tLand = (dPrev-REACH)/V
+    const u = Math.min(1, Math.max(0,(t-tLand)/DT_STEP))
+    const pitch = u<0.18 ? -0.11*(1-u/0.18) : (u<0.62 ? 0 : 0.21*Math.pow((u-0.62)/0.38,1.6))
+    return { d: dPrev, lift:0, pitch, swing:false, u }
+  }
+  const L_THIGH=0.265, L_SHIN=0.265, L_UARM=0.215, L_FARM=0.205
+  function ik2(root, target, l1, l2, bendDir) {
+    const to = new T.Vector3().subVectors(target, root)
+    let D = Math.min(to.length(), (l1+l2)*0.994); D = Math.max(D, Math.abs(l1-l2)+0.03)
+    const axis = to.clone().normalize()
+    const bend = bendDir.clone().addScaledVector(axis,-bendDir.dot(axis)).normalize()
+    const cosA = Math.min(1,Math.max(-1,(l1*l1+D*D-l2*l2)/(2*l1*D)))
+    return root.clone().addScaledVector(axis,l1*cosA).addScaledVector(bend,l1*Math.sqrt(1-cosA*cosA))
+  }
+  const windAt = t => 0.30 + 0.85*Math.exp(-((t-6)**2)/(2*2.2**2))
+    + 0.70*Math.exp(-((t-15.5)**2)/(2*2.4**2)) + 0.80*Math.exp(-((t-24.5)**2)/(2*2.2**2))
+    + 0.07*Math.sin(t*2.3)
+  const smooth = u => u*u*(3-2*u)
+  const eulerBasis = (x,y,z) => new T.Matrix4().makeRotationFromEuler(new T.Euler(x,y,z,'YXZ'))
+
+  // Tur kamera 30 detik, angle bervariasi satu gerakan kontinu (Catmull-Rom,
+  // kecepatan tidak pernah nol): wide tinggi kampung -> low angle jalur ->
+  // tracking samping -> close teras/tangga -> orbit sisi utara -> crane
+  // tinggi -> pull-back wide penutup. Chibi berjalan di jalur sepanjang tur.
+  const camPos = new T.CatmullRomCurve3([
+    new T.Vector3( 6.5, 5.5, -14.0),
+    new T.Vector3( 4.5, 1.2,  -9.0),
+    new T.Vector3( 3.5, 3.0,  -4.0),
+    new T.Vector3( 2.5, 2.2,   2.0),
+    new T.Vector3( 0.0, 4.0,  13.0),
+    new T.Vector3(-10.0, 9.0, -4.0),
+    new T.Vector3( 7.0, 6.0, -12.0),
+  ], false, 'centripetal')
+  const camLook = new T.CatmullRomCurve3([
+    new T.Vector3(-1.5, 2.0, 4.0),
+    new T.Vector3(-3.5, 2.4, 5.0),
+    new T.Vector3(-5.0, 2.1, 5.4),
+    new T.Vector3(-5.0, 2.0, 5.5),
+    new T.Vector3(-5.2, 2.0, 5.4),
+    new T.Vector3(-2.0, 1.5, 6.0),
+    new T.Vector3(-2.0, 2.0, 6.0),
+  ], false, 'centripetal')
+
+  window.renderFrame = (t, view) => {
+    const rootD = V*t, z = Z0+rootD, x = pathX(z), gy = heightAt(x,z)
+    const yaw = Math.atan2(1.1*0.35*Math.cos(z*0.35), 1)
+    hero.position.set(x, gy, z); hero.rotation.y = yaw
+    const cyc = rootD/(2*STEP) + REACH/(2*STEP)
+    const ph = ((cyc%1)+1)%1
+    const key = (keys, shift=0) => {
+      const xx = (((ph+shift)%1)+1)%1*8, i = Math.floor(xx)%8, f = xx-Math.floor(xx)
+      const e = 0.5-0.5*Math.cos(Math.PI*f)
+      return keys[i]*(1-e)+keys[(i+1)%8]*e
+    }
+    const bobK  = [ 0.000,-0.026, 0.002, 0.016, 0.000,-0.023, 0.002, 0.014]
+    const swayK = [ 0.000,-0.040,-0.046,-0.020, 0.000, 0.036, 0.041, 0.018]
+    const rollK = [ 0.010, 0.042, 0.034, 0.006,-0.010,-0.038,-0.031,-0.006]
+    const yawK  = [-0.085,-0.052, 0.000, 0.056, 0.078, 0.047, 0.000,-0.051]
+    const leanK = [ 0.028, 0.046, 0.030, 0.018, 0.028, 0.043, 0.030, 0.018]
+    const bob = -0.016+key(bobK), sway = key(swayK) // pelvis rendah: lutut lunak
+    const roll = key(rollK), yawB = key(yawK), lean = key(leanK)
+    const gait = Math.PI*2*ph
+
+    // Rantai badan: pelvis -> spine -> chest -> head, basis Euler penuh
+    const mats = new Array(17)
+    const pelvisO = new T.Vector3(sway, 0.615+bob, 0)
+    const pelvisB = eulerBasis(lean*0.35, -yawB*0.55, roll*0.8)
+    mats[BONE.pelvis] = segMatrix(BONE.pelvis, pelvisO, pelvisB)
+    const spineO = V3(SEG[BONE.spine].origin.toArray()).applyMatrix4(mats[BONE.pelvis])
+    mats[BONE.spine] = segMatrix(BONE.spine, spineO, eulerBasis(lean*0.7, -yawB*0.8, roll*0.95))
+    const chestO = V3(SEG[BONE.chest].origin.toArray()).applyMatrix4(mats[BONE.spine])
+    const chestB = eulerBasis(lean, yawB, roll)
+    mats[BONE.chest] = segMatrix(BONE.chest, chestO, chestB)
+    const headO = V3(SEG[BONE.head].origin.toArray()).applyMatrix4(mats[BONE.chest])
+    const headB = eulerBasis(
+      0.015 + 0.5*key(leanK,-0.04) - 0.026 + lean*0.4,
+      -0.55*yawB + 0.09*Math.sin(t*0.42+1.2),
+      -0.55*roll + 0.045*Math.sin(t*0.63))
+    // bob kepala tertinggal: geser origin sepanjang sumbu badan
+    headO.y += 0.35*key(bobK,-0.05) - 0.35*bob*0.0
+    mats[BONE.head] = segMatrix(BONE.head, headO, headB)
+    // Syal ekor: lag + angin
+    const scarfO = V3(SEG[BONE.scarf].origin.toArray()).applyMatrix4(mats[BONE.chest])
+    const scarfDir = new T.Vector3(0.16*key(swayK,-0.13), -1, 0.15+0.10*windAt(t)-1.3*key(bobK,-0.14))
+    mats[BONE.scarf] = segMatrix(BONE.scarf, scarfO, basisFromY(scarfDir, FRONT))
+
+    const fwd = new T.Vector3(Math.sin(yaw),0,Math.cos(yaw))
+    const side = new T.Vector3(Math.cos(yaw),0,-Math.sin(yaw))
+    const W2L = v => hero.worldToLocal(v.clone())
+
+    for (const s of [-1,1]) {
+      const thigh=s<0?BONE.thighL:BONE.thighR, shin=s<0?BONE.shinL:BONE.shinR, foot=s<0?BONE.footL:BONE.footR
+      const f = footAt(s,t)
+      const fz = Z0+f.d, fx = pathX(fz)
+      const footWorld = new T.Vector3(fx, heightAt(fx,fz), fz)
+        .addScaledVector(side, s*(f.swing?0.128-0.024*Math.sin(Math.PI*f.u):0.120))
+      const ankleW = footWorld.clone().addScaledVector(fwd,-0.010+0.055*Math.max(0,f.pitch))
+      ankleW.y += 0.105 + f.lift + 0.055*Math.max(0,f.pitch)
+      const hipL = V3(HIP(s)).applyMatrix4(mats[BONE.pelvis])
+      const ankleL = W2L(ankleW)
+      const kneeL = ik2(hipL, ankleL, L_THIGH, L_SHIN, new T.Vector3(s*0.10,0,1))
+      mats[thigh] = segMatrix(thigh, hipL, basisFromY(kneeL.clone().sub(hipL), FRONT))
+      mats[shin]  = segMatrix(shin, kneeL, basisFromY(ankleL.clone().sub(kneeL), FRONT))
+      const toeDir = new T.Vector3(0, -0.42*Math.cos(f.pitch)-Math.sin(f.pitch)*0.0, 1)
+        .applyAxisAngle(new T.Vector3(1,0,0), -f.pitch)
+      mats[foot]  = segMatrix(foot, ankleL, basisFromY(toeDir, UP))
+    }
+    for (const s of [-1,1]) {
+      const uarm=s<0?BONE.uarmL:BONE.uarmR, farm=s<0?BONE.farmL:BONE.farmR, hand=s<0?BONE.handL:BONE.handR
+      const gA = gait + (s<0?Math.PI:0)
+      const sw = Math.cos(gA)+0.14*Math.sin(2*gA)
+      const swLag = Math.cos(gA-0.55)+0.14*Math.sin(2*(gA-0.55))
+      const shL = V3(SH(s)).applyMatrix4(mats[BONE.chest])
+      const wristL = new T.Vector3(
+        s*(0.362+0.012*Math.max(0,-sw)) + sway*0.7,
+        0.632 + bob + 0.034*Math.max(0,sw) + 0.010*swLag,
+        (s<0?0.108:0.096)*sw + 0.026*swLag)
+      const elbowL = ik2(shL, wristL, L_UARM, L_FARM,
+        new T.Vector3(s*0.75,-0.45,-1.0))
+      mats[uarm] = segMatrix(uarm, shL, basisFromY(elbowL.clone().sub(shL), FRONT))
+      mats[farm] = segMatrix(farm, elbowL, basisFromY(wristL.clone().sub(elbowL), FRONT))
+      const foreDir = wristL.clone().sub(elbowL).normalize()
+      const handDir = foreDir.clone(); handDir.y -= 0.35; handDir.normalize()
+      handDir.applyAxisAngle(foreDir, s*(0.20+0.10*swLag))
+      mats[hand] = segMatrix(hand, wristL, basisFromY(handDir, FRONT))
+    }
+    skin(mats)
+
+    const u = Math.min(1,Math.max(0,t/10))
+    const ang = 0.62-0.85*smooth(u), dist = 4.25-0.65*Math.sin(Math.PI*u)
+    camera.position.set(x+Math.sin(ang)*dist, gy+1.58-0.28*smooth(u), z+Math.cos(ang)*dist)
+    camera.lookAt(x, gy+0.88, z)
+    if (view==='front'||view==='side'||view==='close') {
+      const d = view==='close'?2.1:(view==='side'?3.15:2.65)
+      const dir = view==='side'?side:fwd
+      camera.position.set(x+dir.x*d, gy+(view==='side'?1.42:1.05), z+dir.z*d)
+      camera.lookAt(x, gy+(view==='side'?0.70:0.82), z)
+    }
+    if (view==='rumah30') {
+      const uu = Math.min(1, Math.max(0, t / 30))
+      camera.position.copy(camPos.getPoint(uu))
+      camera.lookAt(camLook.getPoint(uu))
+    }
+    sun.position.set(x+9.5, gy+6.8, z+2.5); sun.target.position.set(x, gy, z)
+    const t0 = performance.now()
+    const w = windAt(t)
+    grass.update(camera,t,w); flowers.update(camera,t,w)
+    for (const p of pohonList) p.update(t, w)
+    renderer.render(scene,camera)
+    return performance.now()-t0
+  }
+  window.poseTime = phase => (6*STEP-REACH)/V + phase*(2*STEP/V)
+  window.captureFrame = (t) => {
+    const ms = window.renderFrame(t)
+    return { ms, wind: windAt(t), data: renderer.domElement.toDataURL('image/jpeg',0.93) }
+  }
+  window.capturePose = (phase, view) => {
+    const t = window.poseTime(phase)
+    const ms = window.renderFrame(t, view)
+    return { ms, t, data: renderer.domElement.toDataURL('image/jpeg',0.93) }
+  }
+
+  window.captureTree = (name, t = 2.6) => {
+    window.renderFrame(t) // pose karakter + dunia + angin pada t
+    const gy = (x, z) => heightAt(x, z)
+    if (name === 'rumah-dekat' || name === 'rumah-variasi') {
+      for (const p of pohonList) p.group.visible = true
+      const c = rumahDekat.group.position
+      if (name === 'rumah-dekat') {
+        kelapa.group.visible = false; peneduh.group.visible = false
+        camera.position.set(c.x + 5.6, c.y + 3.55, c.z - 10.8)
+        camera.lookAt(c.x - 0.15, c.y + 2.0, c.z)
+      } else {
+        camera.position.set(0.7, heightAt(0, 0) + 5.2, -11.5)
+        camera.lookAt(0.1, heightAt(0, 7) + 2.2, 7.5)
+      }
+      sun.position.set(c.x + 9.5, c.y + 6.8, c.z + 2.5); sun.target.position.copy(c)
+    } else if (name === 'gabungan') {
+      for (const p of pohonList) p.group.visible = true
+      const z = 0.2, x = pathX(z)
+      camera.position.set(x + 5.0, gy(x, z) + 3.7, z - 13.8)
+      camera.lookAt(x - 0.6, gy(x, z) + 2.6, z + 2.0)
+      sun.position.set(x + 9.5, gy(x, z) + 6.8, z + 2.5); sun.target.position.set(x, gy(x, z), z)
+    } else {
+      const p = POHON[name]
+      for (const o of pohonList) o.group.visible = (o === p || o.height === 30)
+      const c = p.group.position, h = p.height
+      const dist = name === 'semak' ? 5.6 : name === 'peneduh' ? h * 2.05 : h * 1.55
+      camera.position.set(c.x + dist * 0.55, c.y + (name === 'semak' ? 1.9 : h * 0.52), c.z - dist * 0.85)
+      camera.lookAt(c.x, c.y + h * 0.46, c.z)
+      sun.position.set(c.x + 9.5, c.y + 6.8, c.z + 2.5); sun.target.position.copy(c)
+    }
+    const w = windAt(t)
+    grass.update(camera, t, w); flowers.update(camera, t, w)
+    for (const p of pohonList) p.update(t, w)
+    const t0 = performance.now()
+    renderer.render(scene, camera)
+    return { ms: performance.now() - t0, wind: w,
+             data: renderer.domElement.toDataURL('image/jpeg', 0.93) }
+  }
+  window.captureRumah30 = (t) => {
+    const ms = window.renderFrame(t, 'rumah30')
+    return { ms, wind: windAt(t), data: renderer.domElement.toDataURL('image/jpeg', 0.93) }
+  }
+  window.backend = renderer.backend.isWebGPUBackend ? 'WebGPU' : 'WebGL 2'
+  for (let i=0;i<6;i++){ window.renderFrame(i/30); await new Promise(r=>requestAnimationFrame(r)) }
+  window.ready = true
+} catch(e) {
+  window.err = String(e && e.stack || e)
+  window.ready = true
+}
+</script>
